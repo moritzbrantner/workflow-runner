@@ -6,6 +6,12 @@
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "files": [
     "dist"
   ],
@@ -16,7 +22,8 @@
     "format:check": "oxfmt --check",
     "lint": "oxlint --format=github",
     "test": "bun test",
-    "verify": "bun run format:check && bun run lint && bun run check-types && bun test && bun run build"
+    "verify": "bun run format:check && bun run lint && bun run check-types && bun test && bun run build",
+    "prepare": "node scripts/prepare.mjs"
   },
   "devDependencies": {
     "oxfmt": "0.80.0",
