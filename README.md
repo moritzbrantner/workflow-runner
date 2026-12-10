@@ -46,6 +46,15 @@ bun install
 bun run verify
 ```
 
+## Installing in a host
+
+The package root exports compiled JavaScript and TypeScript declarations. A commit-pinned Git dependency builds them through the package's `prepare` script.
+
+- With Bun, add `@moritzbrantner/workflow-runner` to the host's `trustedDependencies`. The Git build uses Node.js and obtains the pinned TypeScript compiler through Bun if it isn't already available.
+- With npm, allow the Git dependency and its preparation script under the host's install policy. npm 12 disables Git dependencies by default. Use `npm install --allow-git=root` for direct Git dependencies.
+
+To install with lifecycle scripts disabled, build a tarball from a development checkout with `npm pack` and install the generated `.tgz`. The tarball contains the compiled files and needs no install-time build.
+
 ## Executor policies
 
 Executors run exactly once by default; a failure is never retried implicitly (TECH-005). A registration may declare a policy:
