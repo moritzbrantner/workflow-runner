@@ -161,3 +161,118 @@ test("rejects a checkpoint for another run or workflow before any executor runs"
   }
   assert.deepEqual(calls, { draft: 1, approval: 1 });
 });
+
+test("a completed stream cannot become a resumable checkpoint", async () => {
+  const streamPort = (id: string) => ({ ...port(id), payload: { mode: "streamed" as const } });
+  const workflow: ExecutableWorkflow = {
+    format: approvalWorkflow.format,
+    version: 1,
+    nodes: [
+      { id: "stream", kind: "produce", outputs: [streamPort("value")] },
+      { id: "wait", kind: "review", inputs: [streamPort("in")] },
+    ],
+    edges: [edge("input", "stream", "value", "wait")],
+    order: ["stream", "wait"],
+  };
+  let closed = false;
+  async function* generate() {
+    try {
+      yield 1;
+      yield 2;
+    } finally {
+      closed = true;
+    }
+  }
+  const runner = createWorkflowRunner({
+    streamQueueCapacity: 1,
+    executors: {
+      produce: () => ({ outputs: { value: generate() } }),
+      review: async ({ inputs }) => {
+        for await (const chunk of inputs.in as AsyncIterable<number>) {
+          assert.equal(chunk, 1);
+          break;
+        }
+        return { suspend: { taskId: "check" } };
+      },
+    },
+  });
+  const result = await runner.dispatch({ runId: "streaming", workflow });
+  assert.equal(closed, true);
+  assert.equal(result.status, "failed");
+  if (result.status !== "failed") return;
+  assert.equal(result.error.code, "invalid-checkpoint");
+  assert.equal(result.error.nodeId, "stream");
+  assert.equal(result.nodeResults.stream?.status, "succeeded");
+  assert.equal("checkpoint" in result, false);
+  assert.deepEqual(
+    result.events.map((event) => event.type),
+    [
+      "run.started",
+      "node.started",
+      "node.succeeded",
+      "node.started",
+      "node.suspended",
+      "run.failed",
+    ],
+  );
+});
+
+test("checkpoint capture rejects values that cannot be replayed as JSON", async () => {
+  const stream = {
+    async *[Symbol.asyncIterator]() {
+      yield 1;
+    },
+  };
+  await Promise.all(
+    [stream, () => 1, 1n, new Proxy({}, {})].map(async (value) => {
+      const runner = createWorkflowRunner({
+        executors: {
+          "custom.draft": () => ({ outputs: { value } }),
+          "custom.approval": () => ({ suspend: { taskId: "pending" } }),
+        },
+      });
+      const result = await runner.dispatch({ runId: "invalid", workflow: approvalWorkflow });
+      assert.equal(result.status, "failed");
+      if (result.status !== "failed") return;
+      assert.equal(result.error.code, "invalid-checkpoint");
+      assert.equal(result.error.nodeId, "draft");
+      assert.equal(result.events.at(-1)?.type, "run.failed");
+      assert.ok(!result.events.some((event) => event.type === "run.suspended"));
+    }),
+  );
+});
+
+test("checkpoint capture snapshots the waiting request and rejects an unsafe one", async () => {
+  const request: { choice: unknown } = { choice: "original" };
+  const runner = createWorkflowRunner({
+    executors: {
+      "custom.draft": () => ({ outputs: { value: "draft" } }),
+      "custom.approval": () => ({ suspend: { taskId: "pending", request } }),
+    },
+  });
+  const result = await runner.dispatch({ runId: "original", workflow: approvalWorkflow });
+  assert.equal(result.status, "suspended");
+  if (result.status !== "suspended") return;
+  request.choice = 1n;
+  assert.deepEqual(result.checkpoint.waiting.request, { choice: "original" });
+  const bad = await runner.dispatch({ runId: "bad", workflow: approvalWorkflow });
+  assert.equal(bad.status === "failed" && bad.error.code, "invalid-checkpoint");
+  assert.equal(bad.status === "failed" && bad.error.nodeId, "review");
+});
+
+test("resume rejects an uncloneable completed value before executing any node", async () => {
+  const { runner, calls } = createApprovalRunner();
+  const { checkpoint } = await suspend(runner);
+  checkpoint.completed.draft!.outputs.value = () => "not replayable";
+  const result = await runner.dispatch({
+    runId: checkpoint.runId,
+    workflow: approvalWorkflow,
+    resume: { checkpoint, response: {} },
+  });
+  assert.equal(result.status === "failed" && result.error.code, "invalid-checkpoint");
+  assert.deepEqual(
+    result.events.map((event) => event.type),
+    ["run.failed"],
+  );
+  assert.deepEqual(calls, { draft: 1, approval: 1 });
+});

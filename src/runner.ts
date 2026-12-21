@@ -1,5 +1,6 @@
 import { defaultWorkflowRunnerTimers, toRegistration } from "./attempts.js";
 import { createBuiltInExecutors } from "./builtins.js";
+import { snapshotCheckpoint } from "./checkpoint-snapshot.js";
 import { digestExecutableWorkflow, findCheckpointProblem } from "./checkpoint.js";
 import { planRerun } from "./evidence.js";
 import { resolveRunOutput } from "./node-data.js";
@@ -12,6 +13,7 @@ import {
   type WorkflowExecutorRegistration,
   type WorkflowNodeResult,
   type WorkflowRunCheckpoint,
+  type WorkflowRunError,
   type WorkflowRunEvent,
   type WorkflowRunRequest,
   type WorkflowRunResult,
@@ -69,6 +71,10 @@ export function createWorkflowRunner(options: WorkflowRunnerOptions = {}): Workf
       }
     };
     const timestamp = () => now().toISOString();
+    const failed = (error: WorkflowRunError): WorkflowRunResult => {
+      emit({ type: "run.failed", runId: request.runId, timestamp: timestamp(), error });
+      return { status: "failed", error, nodeResults, events };
+    };
     const diagnostics = validateExecutableWorkflow(request.workflow as unknown);
 
     if (diagnostics.length > 0) {
@@ -77,13 +83,7 @@ export function createWorkflowRunner(options: WorkflowRunnerOptions = {}): Workf
         `Compiled workflow validation failed with ${diagnostics.length} diagnostic${diagnostics.length === 1 ? "" : "s"}.`,
         { diagnostics },
       );
-      emit({
-        type: "run.failed",
-        runId: request.runId,
-        timestamp: timestamp(),
-        error,
-      });
-      return { status: "failed", error, nodeResults, events };
+      return failed(error);
     }
 
     const workflow = request.workflow;
@@ -94,22 +94,23 @@ export function createWorkflowRunner(options: WorkflowRunnerOptions = {}): Workf
         "invalid-run-options",
         `maxWorkers must be a positive whole number; received ${String(maxWorkers)}.`,
       );
-      emit({ type: "run.failed", runId: request.runId, timestamp: timestamp(), error });
-      return { status: "failed", error, nodeResults, events };
+      return failed(error);
     }
     if (resume) {
       const problem = findCheckpointProblem(resume.checkpoint, workflow, request.runId);
       if (problem) {
         const error = fail("invalid-checkpoint", problem);
-        emit({ type: "run.failed", runId: request.runId, timestamp: timestamp(), error });
-        return { status: "failed", error, nodeResults, events };
+        return failed(error);
       }
-      Object.assign(nodeResults, structuredClone(resume.checkpoint.completed));
+      const checkpoint = snapshotCheckpoint(resume.checkpoint);
+      if ("code" in checkpoint) return failed(checkpoint);
+      request = { ...request, resume: { ...resume, checkpoint } };
+      Object.assign(nodeResults, checkpoint.completed);
       emit({
         type: "run.resumed",
         runId: request.runId,
-        nodeId: resume.checkpoint.waiting.nodeId,
-        taskId: resume.checkpoint.waiting.taskId,
+        nodeId: checkpoint.waiting.nodeId,
+        taskId: checkpoint.waiting.taskId,
         maxWorkers,
         timestamp: timestamp(),
       });
@@ -120,8 +121,7 @@ export function createWorkflowRunner(options: WorkflowRunnerOptions = {}): Workf
       const plan = planRerun(request.rerun, workflow, request);
       if ("problem" in plan) {
         const error = fail("invalid-rerun", plan.problem);
-        emit({ type: "run.failed", runId: request.runId, timestamp: timestamp(), error });
-        return { status: "failed", error, nodeResults, events };
+        return failed(error);
       }
       Object.assign(nodeResults, plan.reused);
       emit({
@@ -188,29 +188,24 @@ export function createWorkflowRunner(options: WorkflowRunnerOptions = {}): Workf
       return { status: "cancelled", nodeResults, events };
     }
     if (stop?.kind === "failed") {
-      emit({
-        type: "run.failed",
-        runId: request.runId,
-        timestamp: timestamp(),
-        error: stop.error,
-      });
-      return { status: "failed", error: stop.error, nodeResults, events };
+      return failed(stop.error);
     }
     if (stop?.kind === "suspended") {
       const completed: WorkflowRunCheckpoint["completed"] = {};
       for (const [completedId, result] of Object.entries(nodeResults)) {
         if (result.status === "succeeded" || result.status === "skipped") {
-          completed[completedId] = structuredClone(result);
+          completed[completedId] = result;
         }
       }
-      const checkpoint: WorkflowRunCheckpoint = {
+      const checkpoint = snapshotCheckpoint({
         format: workflowRunCheckpointFormat,
         version: 1,
         runId: request.runId,
         workflowDigest: workflowDigest(),
         waiting: stop.waiting,
         completed,
-      };
+      });
+      if ("code" in checkpoint) return failed(checkpoint);
       emit({ type: "run.suspended", runId: request.runId, timestamp: timestamp(), checkpoint });
       return { status: "suspended", checkpoint, nodeResults, events };
     }
