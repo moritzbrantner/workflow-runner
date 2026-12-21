@@ -149,13 +149,7 @@ export class RunScheduler {
         `No executor is registered for workflow node kind ${node.kind}.`,
         { nodeId },
       );
-      nodeResults[nodeId] = {
-        status: "failed",
-        attempts: 0,
-        inputs: built.inputs,
-        outputs: {},
-        error,
-      };
+      recordNodeFailure(context, nodeId, 0, built.inputs, error);
       this.stop = { kind: "failed", error };
       return false;
     }

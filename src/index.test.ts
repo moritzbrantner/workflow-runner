@@ -122,10 +122,31 @@ test("fails when no executor is registered", async () => {
     order: ["missing"],
   };
 
-  const result = await runner.dispatch({ runId: "run-3", workflow });
+  const observed: string[] = [];
+  const result = await runner.dispatch({
+    runId: "run-3",
+    workflow,
+    onEvent: (event) => {
+      observed.push(event.type);
+    },
+  });
+  assert.deepEqual(observed, ["run.started", "node.failed", "run.failed"]);
+  assert.deepEqual(
+    result.events.map((event) => event.type),
+    observed,
+  );
   assert.equal(result.status, "failed");
   if (result.status === "failed") {
     assert.equal(result.error.code, "missing-executor");
+    const failed = result.events[1];
+    assert.ok(failed?.type === "node.failed");
+    assert.equal(failed.attempt, 0);
+    assert.equal(failed.nodeId, "missing");
+    assert.equal(failed.error, result.error);
+    const node = result.nodeResults.missing;
+    assert.ok(node?.status === "failed");
+    assert.equal(node.error, result.error);
+    assert.equal(node.attempts, 0);
   }
 });
 
