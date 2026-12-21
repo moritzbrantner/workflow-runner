@@ -31,6 +31,8 @@ const result = await runner.dispatch({
 
 Runtime validation treats serialized input as untrusted even when TypeScript callers use `ExecutableWorkflow`. Malformed shapes, unsupported format/version values, duplicate ids or connections, missing nodes or ports, invalid DAG order, and invalid cardinality are rejected before executor dispatch. Port `type` metadata is required by compiled format v1 and is preserved as opaque compiler-owned metadata; runtime type compatibility remains an authoring/compiler concern.
 
+If a node has no registered executor, the runner emits `node.failed` with attempt zero followed by `run.failed`. Both events identify the same `missing-executor` error.
+
 Input ports without `cardinality` accept one connection. A declared `cardinality` opts a port into multi-value aggregation unless its `max` is `1`; a missing `max` is unbounded, as in the workflow-editor contract (`control.merge` declares `{ min: 1 }`). Multi-value inputs receive an array, with values ordered by compiled edge id. Declared minimum cardinality and required inputs are checked against active runtime values before the executor runs. Defaults apply only when an input has no active value. When every incoming edge is inactive, the existing branch-propagation rule skips the node.
 
 Executor failures are not retried implicitly. Retry, timeout, and cancellation policy is an explicit runner-owned roadmap slice so hosts cannot accidentally repeat permanent or non-idempotent work.
@@ -85,6 +87,8 @@ An executor can pause the run at a waiting step, such as a human approval or a t
 - the `sha256` digest of the canonical compiled workflow;
 - the waiting node, task and attempt;
 - the completed node results.
+
+The runner snapshots the waiting request and every completed result together. Live streams, functions and other values that cannot be cloned and replayed as JSON cause a typed `invalid-checkpoint` failure identifying the node. No partial checkpoint or `run.suspended` event is emitted. Materialize the data needed after resume before reaching a waiting step.
 
 The host or engine stores the checkpoint durably (Engine TECH-001). To continue the same run, dispatch it again with `resume: { checkpoint, response }`:
 
@@ -184,7 +188,8 @@ The runner then behaves as follows:
 
 - **Acknowledgment first:** the runner awaits the acknowledgment before the node counts as completed. Downstream nodes only start once the write is acknowledged, and a `node.persisted` event follows.
 - **Failed or impossible write:** a rejected write, or a result that isn't JSON-safe, fails the node with `persistence-failed`, and it is never reported durable.
-- **No handler:** without a handler, or for nodes without the setting, behaviour is unchanged.
+- Without a handler, iteration and reference nodes skip persistence digests, so in-memory values such as `BigInt` can flow through the run.
+- With a handler, the runner computes the input and context digest at each top-level write or nested run boundary. A serialization error at that boundary fails the node with `persistence-failed`.
 - **After a lost run:** if a run is lost before terminal persistence, `createWorkflowRunEvidenceFromRecords(records)` rebuilds rerun evidence from the acknowledged top-level records. Those results are reused by a selective rerun and are not executed again.
 
 ## Human tasks

@@ -1,4 +1,5 @@
 import { digestExecutableWorkflow, digestJsonValue } from "./checkpoint.js";
+import { isAsyncIterable } from "./stream.js";
 import type {
   ExecutableWorkflow,
   WorkflowNodeResult,
@@ -39,7 +40,7 @@ function isJsonSafe(value: unknown, seen = new Set<object>()): boolean {
   if (typeof value === "number") {
     return Number.isFinite(value) && !Object.is(value, -0);
   }
-  if (typeof value !== "object" || seen.has(value)) {
+  if (typeof value !== "object" || seen.has(value) || isAsyncIterable(value)) {
     return false;
   }
   seen.add(value);

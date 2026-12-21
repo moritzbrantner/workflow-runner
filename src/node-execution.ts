@@ -1,6 +1,11 @@
 import { runAttempt, wait, type AttemptOutcome } from "./attempts.js";
 import { isJsonSafeValue, runInputDigest, workflowNodeResultRecordFormat } from "./evidence.js";
-import { type NodeOutcome, recordNodeFailure, type RunContext } from "./run-context.js";
+import {
+  type NodeOutcome,
+  recordNodeFailure,
+  type RunContext,
+  type SharedRunState,
+} from "./run-context.js";
 import { describeAttemptFailure, fail, toErrorCause, toErrorMessage } from "./run-errors.js";
 import type { RunStreams } from "./run-streams.js";
 import { summarizeOutputs } from "./stream.js";
@@ -11,19 +16,42 @@ import type {
   WorkflowRunError,
 } from "./types.js";
 
+/** Capture the current run identity only at a persistence boundary. Nested runs
+ * inherit the parent's identity, including any enclosing iteration scope. */
+export function persistenceScope(
+  { request, shared, workflowDigest }: RunContext,
+  nodeId: string,
+  attempt: number,
+): Pick<SharedRunState, "persistence"> | WorkflowRunError {
+  if (!request.persistNodeResult) return {};
+  if (shared.persistence) return { persistence: shared.persistence };
+  try {
+    return {
+      persistence: { workflowDigest: workflowDigest(), inputDigest: runInputDigest(request) },
+    };
+  } catch {
+    return fail(
+      "persistence-failed",
+      `Node ${nodeId} cannot persist a result with an unserializable run input or context.`,
+      { nodeId, attempt },
+    );
+  }
+}
+
 /** Hands an opted-in node's result to host persistence and awaits the acknowledgment. */
 export async function persistIfRequested(
-  { request, shared, emit, timestamp, workflowDigest }: RunContext,
+  context: RunContext,
   node: ExecutableWorkflowNode,
   result: Extract<WorkflowNodeResult, { status: "succeeded" }>,
 ): Promise<WorkflowRunError | undefined> {
+  const { request, emit, timestamp } = context;
   if (node.persistence !== "on-completion" || !request.persistNodeResult) {
     return undefined;
   }
-  const identity = shared.persistence ?? {
-    workflowDigest: workflowDigest(),
-    inputDigest: runInputDigest(request),
-  };
+  const scope = persistenceScope(context, node.id, result.attempts);
+  if ("code" in scope) return scope;
+  const identity = scope.persistence;
+  if (!identity) return undefined;
   if (!isJsonSafeValue(result.inputs) || !isJsonSafeValue(result.outputs)) {
     return fail(
       "persistence-failed",

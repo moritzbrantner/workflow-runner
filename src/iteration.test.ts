@@ -181,3 +181,12 @@ test("cancellation during an iteration is not reported as a partial result", asy
 
   assert.equal(result.status, "cancelled");
 });
+
+for (const n of [1, 1n]) {
+  test(`iteration runs without serializing in-memory context when persistence is off (${typeof n})`, async () => {
+    const { runner, calls } = sqrtRunner();
+    const result = await runner.dispatch({ runId: "in-memory", workflow: fixture, context: { n } });
+    assert.equal(result.status, "succeeded");
+    assert.ok(calls.step > 1);
+  });
+}
