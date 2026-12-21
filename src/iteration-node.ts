@@ -1,6 +1,5 @@
-import { runInputDigest } from "./evidence.js";
 import { hasOwn } from "./node-data.js";
-import { persistIfRequested } from "./node-execution.js";
+import { persistenceScope, persistIfRequested } from "./node-execution.js";
 import {
   failNestedNode,
   nestedRunRequest,
@@ -72,16 +71,21 @@ export async function executeIteration(
     if (runSignal.aborted) {
       return finish(fail("node-cancelled", `Node ${nodeId} was cancelled.`, { nodeId }));
     }
+    const scope = persistenceScope(context, nodeId, 1);
+    if ("code" in scope) return finish(scope);
     const boundaryValues: Record<string, unknown> = { ...inputs, state };
     const bodyResult = await context.runNested(nestedRunRequest(context, bodyWorkflow), {
       budget: shared.budget,
       ...(shared.workflows ? { workflows: shared.workflows } : {}),
       ...(shared.callStack ? { callStack: shared.callStack } : {}),
-      persistence: {
-        workflowDigest: shared.persistence?.workflowDigest ?? context.workflowDigest(),
-        inputDigest: shared.persistence?.inputDigest ?? runInputDigest(request),
-        iteration: { nodeId, iteration: iterations + 1 },
-      },
+      ...(scope.persistence
+        ? {
+            persistence: {
+              ...scope.persistence,
+              iteration: { nodeId, iteration: iterations + 1 },
+            },
+          }
+        : {}),
       seed: {
         [seedNodeId]: {
           status: "succeeded",

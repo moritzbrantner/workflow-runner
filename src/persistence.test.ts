@@ -209,3 +209,37 @@ test("iteration-body nodes persist each iteration's result with its scope", asyn
     stepRecords.every((record) => record.workflowDigest === records.at(-1)?.workflowDigest),
   );
 });
+
+test("persistence rejects an unserializable input without writing a record", async () => {
+  const { runner } = pipelineRunner(() => "done");
+  let writes = 0;
+  const result = await runner.dispatch({
+    runId: "bad-input",
+    workflow: pipeline,
+    context: { n: 1n },
+    persistNodeResult: () => {
+      writes++;
+    },
+  });
+  assert.equal(result.status === "failed" && result.error.code, "persistence-failed");
+  assert.equal(writes, 0);
+});
+
+test("persistence observes input changes between acknowledgments", async () => {
+  const { runner } = pipelineRunner(() => "done");
+  const input = { revision: 1 };
+  const digests: string[] = [];
+  const workflow = structuredClone(pipeline);
+  for (const node of workflow.nodes) node.persistence = "on-completion";
+  const result = await runner.dispatch({
+    runId: "mutations",
+    input,
+    workflow,
+    persistNodeResult: (record) => {
+      digests.push(record.inputDigest);
+      input.revision++;
+    },
+  });
+  assert.equal(result.status, "succeeded");
+  assert.equal(new Set(digests).size, 3);
+});

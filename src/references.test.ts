@@ -183,3 +183,16 @@ test("reports the last completed iteration's measurements", async () => {
   assert.equal(output.measurements.estimate, output.value);
   assert.ok(Math.abs(output.measurements.estimate - Math.SQRT2) < 1e-12);
 });
+
+for (const extra of [1, 1n]) {
+  test(`references run without serializing in-memory input when persistence is off (${typeof extra})`, async () => {
+    const { runner, seen } = walkRunner();
+    const result = await runner.dispatch({
+      runId: "in-memory",
+      workflow: walkWorkflow(4),
+      input: { n: 2, extra },
+    });
+    assert.equal(result.status, "succeeded");
+    assert.deepEqual(seen, [2, 1, 0]);
+  });
+}

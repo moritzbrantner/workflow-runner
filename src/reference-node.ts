@@ -1,6 +1,5 @@
-import { runInputDigest } from "./evidence.js";
 import { hasOwn } from "./node-data.js";
-import { persistIfRequested } from "./node-execution.js";
+import { persistenceScope, persistIfRequested } from "./node-execution.js";
 import {
   failNestedNode,
   nestedRunRequest,
@@ -66,6 +65,8 @@ export async function executeReference(
     (entry.outputs as Record<string, unknown>)[port.portId] = inputs[port.id];
     seed[port.nodeId] = entry;
   }
+  const scope = persistenceScope(context, nodeId, 1);
+  if ("code" in scope) return finish(scope);
   const result = await context.runNested(
     nestedRunRequest(context, {
       format: workflow.format,
@@ -80,10 +81,7 @@ export async function executeReference(
       workflows,
       callStack: [...callStack, reference.workflow],
       seed,
-      persistence: shared.persistence ?? {
-        workflowDigest: context.workflowDigest(),
-        inputDigest: runInputDigest(request),
-      },
+      ...scope,
     },
   );
   if (result.status === "cancelled") {
