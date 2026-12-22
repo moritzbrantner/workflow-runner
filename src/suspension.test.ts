@@ -276,3 +276,59 @@ test("resume rejects an uncloneable completed value before executing any node", 
   );
   assert.deepEqual(calls, { draft: 1, approval: 1 });
 });
+
+/** A waiting step beside an independent node that is still running when the wait begins. */
+const parallelWaitWorkflow: ExecutableWorkflow = {
+  format: "@moritzbrantner/workflow/compiled",
+  version: 1,
+  nodes: [
+    { id: "review", kind: "custom.wait" },
+    { id: "charge", kind: "custom.charge" },
+  ],
+  edges: [],
+  order: ["review", "charge"],
+};
+
+const settleSoon = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a node that fails beside a waiting step fails the run instead of re-running on resume", async () => {
+  const runner = createWorkflowRunner({
+    executors: {
+      "custom.wait": () => ({ suspend: { taskId: "review" } }),
+      "custom.charge": async () => {
+        await settleSoon();
+        throw new Error("card declined");
+      },
+    },
+  });
+  const result = await runner.dispatch({ runId: "parallel", workflow: parallelWaitWorkflow });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.status === "failed" && result.error.nodeId, "charge");
+  assert.equal(
+    result.events.some((event) => event.type === "run.suspended"),
+    false,
+  );
+});
+
+test("cancelling while a waiting step lets other nodes finish cancels the run", async () => {
+  const controller = new AbortController();
+  const runner = createWorkflowRunner({
+    executors: {
+      "custom.wait": () => ({ suspend: { taskId: "review" } }),
+      "custom.charge": async ({ signal }) => {
+        await settleSoon();
+        controller.abort(new Error("stop"));
+        signal.throwIfAborted();
+        return {};
+      },
+    },
+  });
+  const result = await runner.dispatch({
+    runId: "parallel",
+    workflow: parallelWaitWorkflow,
+    signal: controller.signal,
+  });
+
+  assert.equal(result.status, "cancelled");
+});

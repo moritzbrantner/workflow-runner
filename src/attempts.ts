@@ -7,9 +7,24 @@ import type {
   WorkflowRunnerTimers,
 } from "./types.js";
 
+/** `setTimeout` keeps its delay in a signed 32-bit integer and fires anything longer at once. */
+const maxTimerMs = 2 ** 31 - 1;
+
+type LongTimer = { current: ReturnType<typeof setTimeout> };
+
+/** Platform timers that also honor delays beyond the platform limit of about 25 days. */
 export const defaultWorkflowRunnerTimers: WorkflowRunnerTimers = {
-  setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+  setTimeout(callback, ms): LongTimer {
+    const arm = (remaining: number): LongTimer["current"] =>
+      remaining > maxTimerMs
+        ? globalThis.setTimeout(() => {
+            timer.current = arm(remaining - maxTimerMs);
+          }, maxTimerMs)
+        : globalThis.setTimeout(callback, remaining);
+    const timer: LongTimer = { current: arm(ms) };
+    return timer;
+  },
+  clearTimeout: (handle) => globalThis.clearTimeout((handle as LongTimer).current),
 };
 
 /** Reason passed to an attempt's AbortSignal when its timeout elapses. */

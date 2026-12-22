@@ -110,7 +110,7 @@ Independent ready nodes run concurrently by default (TECH-012). A node starts as
 - **Invalid counts:** a value that is not a positive whole number is rejected (`invalid-run-options`).
 - **Evidence:** `run.started` and `run.resumed` record the effective `maxWorkers`.
 - **Ordering:** fan-in values keep compiled edge-ID order whatever the completion order, and branch skipping is unchanged.
-- **Failure and cancellation:** these launch no further nodes, abort in-flight attempts through their signal, and wait for them to settle. When a node suspends, other in-flight nodes finish first, and their results join the checkpoint.
+- **Failure and cancellation:** these launch no further nodes, abort in-flight attempts through their signal, and wait for them to settle. When a node suspends, other in-flight nodes finish first, and their results join the checkpoint. If one of them fails, or the caller cancels meanwhile, the run ends as failed or cancelled instead of suspended.
 
 ## Bounded iteration (compiled version 2)
 
