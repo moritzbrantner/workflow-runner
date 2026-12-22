@@ -101,7 +101,12 @@ export class StreamBroadcast {
     if (!this.#finished) {
       this.#finished = true;
       this.#wakePump?.();
-      await this.#iterator?.return?.();
+      try {
+        await this.#iterator?.return?.();
+      } catch {
+        // Every consumer already has what it needed; a producer's failing cleanup must not reject
+        // the run, or surface as an unhandled rejection while the run is being cancelled.
+      }
     }
   }
 

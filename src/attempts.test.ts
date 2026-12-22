@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 
-import { WorkflowAttemptTimeoutError } from "./attempts.js";
+import { defaultWorkflowRunnerTimers, WorkflowAttemptTimeoutError } from "./attempts.js";
 import { createWorkflowRunner } from "./index.js";
 import type {
   ExecutableWorkflow,
@@ -277,3 +277,52 @@ test("rejects retry policies that do not declare repeated execution safe", () =>
     /timeoutMs/,
   );
 });
+
+test("timeouts and backoff beyond the platform timer limit do not fire at once", async () => {
+  // setTimeout treats anything above 2^31 - 1 ms (about 25 days) as 1 ms.
+  const days = 24 * 60 * 60 * 1000;
+  const runner = createWorkflowRunner();
+  runner.registerExecutor(
+    "custom.slow",
+    () => new Promise((resolve) => setTimeout(() => resolve({ outputs: { ok: true } }), 30)),
+    { timeoutMs: 30 * days },
+  );
+  const result = await runner.dispatch({ runId: "long", workflow: workflow("custom.slow") });
+  assert.equal(result.status, "succeeded");
+
+  let waited = false;
+  const handle = defaultWorkflowRunnerTimers.setTimeout(() => {
+    waited = true;
+  }, 30 * days);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  defaultWorkflowRunnerTimers.clearTimeout(handle);
+  assert.equal(waited, false);
+});
+
+for (const callback of ["isRetryable", "backoffMs"] as const) {
+  test(`a retry policy whose ${callback} throws fails the node, not the dispatch`, async () => {
+    const runner = createWorkflowRunner();
+    runner.registerExecutor(
+      "custom.flaky",
+      () => {
+        throw new TransientError("busy");
+      },
+      {
+        retry: {
+          maxAttempts: 3,
+          idempotent: true,
+          isRetryable: () => true,
+          [callback]: () => {
+            throw new Error("policy bug");
+          },
+        },
+      },
+    );
+    const result = await runner.dispatch({ runId: "policy", workflow: workflow("custom.flaky") });
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.nodeResults.task?.status, "failed");
+    assert.match((result.status === "failed" && result.error.message) || "", /busy.*policy bug/);
+    assert.equal(result.events.at(-1)?.type, "run.failed");
+  });
+}

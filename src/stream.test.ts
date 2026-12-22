@@ -180,3 +180,46 @@ test("fails clearly when stream consumers cannot run together or no stream is re
   const notStream = await runner.dispatch({ runId: "not-stream", workflow: fixture });
   assert.equal(notStream.status === "failed" && notStream.error.code, "invalid-stream-output");
 });
+
+for (const mode of ["finishes early", "is cancelled"] as const) {
+  test(`a producer whose cleanup throws does not reject the dispatch when its consumer ${mode}`, async () => {
+    const controller = new AbortController();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    async function* chunks() {
+      try {
+        while (true) yield wav;
+      } finally {
+        // Deliberate: a cleanup step such as closing a file can fail.
+        // eslint-disable-next-line no-unsafe-finally
+        throw new Error("close failed");
+      }
+    }
+    const { runner } = audioRunner();
+    runner.registerExecutor("audio.source", () => ({ outputs: { wav, chunks: chunks() } }));
+    const readOne: WorkflowNodeExecutor = async ({ inputs }) => {
+      await (inputs.chunks as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]().next();
+      if (mode === "is cancelled") {
+        controller.abort();
+        await tick();
+        await tick();
+      }
+      return { outputs: { text: "" } };
+    };
+    runner.registerExecutor("audio.preview", readOne);
+    runner.registerExecutor("audio.transcribe", readOne);
+    try {
+      const result = await runner.dispatch({
+        runId: "cleanup",
+        workflow: fixture,
+        signal: controller.signal,
+      });
+      await tick();
+      assert.equal(result.status, mode === "is cancelled" ? "cancelled" : "succeeded");
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+}

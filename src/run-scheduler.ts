@@ -43,7 +43,7 @@ export class RunScheduler {
   /** Starts whatever can start; returns false once nothing is left in flight. */
   advance(): boolean {
     const { request, runSignal } = this.context;
-    if (!this.stop && request.signal?.aborted) {
+    if ((!this.stop || this.stop.kind === "suspended") && request.signal?.aborted) {
       this.stop = { kind: "cancelled" };
     }
     if (!this.stop) {
@@ -72,14 +72,16 @@ export class RunScheduler {
 
   settle({ nodeId, outcome }: SettledNode): void {
     this.running.delete(nodeId);
-    if (this.stop) {
+    if (this.stop && this.stop.kind !== "suspended") {
       return;
     }
+    // A failure or cancellation outranks a pending suspension: resuming that checkpoint would
+    // execute the failed node again, whatever its retry policy says.
     if (outcome.kind === "failed") {
       this.stop = { kind: "failed", error: outcome.error };
     } else if (outcome.kind === "cancelled") {
       this.stop = { kind: "cancelled" };
-    } else if (outcome.kind === "suspended") {
+    } else if (outcome.kind === "suspended" && !this.stop) {
       // Let in-flight nodes finish so their results join the checkpoint.
       this.stop = { kind: "suspended", waiting: outcome.checkpointWaiting };
     }

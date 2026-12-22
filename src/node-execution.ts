@@ -114,6 +114,8 @@ export async function executeNode(
   let outcome: AttemptOutcome | undefined;
   let attempt = 0;
   let budgetExhausted = false;
+  /** How the retry policy classified the last failure. */
+  let retryable = false;
   while (attempt < maxAttempts) {
     if (attempt > 0 && runSignal.aborted) {
       break;
@@ -152,11 +154,25 @@ export async function executeNode(
     ) {
       break;
     }
-    const retryable = retry ? retry.isRetryable(outcome.cause, attempt) : false;
-    if (!retryable || attempt >= maxAttempts) {
+    let delayMs: number;
+    try {
+      retryable = retry ? retry.isRetryable(outcome.cause, attempt) : false;
+      if (!retryable || attempt >= maxAttempts) {
+        break;
+      }
+      delayMs = Math.max(0, retry?.backoffMs?.(attempt) ?? 0);
+    } catch (policyError) {
+      // A throwing host callback ends this node; it must not reject the dispatch and abandon the
+      // nodes still in flight.
+      retryable = false;
+      outcome = {
+        kind: "failed",
+        cause: new Error(
+          `${toErrorMessage(outcome.cause)} (retry policy failed: ${toErrorMessage(policyError)})`,
+        ),
+      };
       break;
     }
-    const delayMs = Math.max(0, retry?.backoffMs?.(attempt) ?? 0);
     emit({
       type: "node.retrying",
       runId: request.runId,
@@ -230,14 +246,7 @@ export async function executeNode(
   }
   const cancelled = outcome?.kind === "cancelled" || runSignal.aborted;
   const error = describeAttemptFailure(nodeId, attempt, outcome, cancelled, {
-    retryable:
-      outcome !== undefined &&
-      "cause" in outcome &&
-      outcome.kind !== "cancelled" &&
-      retry !== undefined &&
-      attempt >= maxAttempts &&
-      maxAttempts > 1 &&
-      retry.isRetryable(outcome.cause, attempt),
+    retryable: retryable && attempt >= maxAttempts && maxAttempts > 1,
   });
   recordNodeFailure(context, nodeId, attempt, inputs, error);
   return cancelled ? { kind: "cancelled" } : { kind: "failed", error };
